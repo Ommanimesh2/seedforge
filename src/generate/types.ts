@@ -26,6 +26,25 @@ export interface GenerationConfig {
    * Value: array of text values to pull from instead of Faker
    */
   aiTextPool?: Map<string, string[]>
+  /**
+   * Per-table column overrides from .seedforge.yml (generator, values/weights,
+   * nullable, unique). Key1: table name as written in the config, qualified
+   * ("public.orders") or not ("orders"). Key2: column name.
+   */
+  tableColumnOverrides?: Map<string, Map<string, import('../config/types.js').ColumnOverride>>
+  /**
+   * Generator plugins (from --plugin), sorted by priority, highest first.
+   * priority > 0 replaces built-in heuristic mappings; priority <= 0 only fills
+   * columns the built-ins left to the type fallback. Config overrides, enum and
+   * CHECK-constraint values, keys and FKs always take precedence.
+   */
+  generatorPlugins?: import('../plugins/types.js').GeneratorPlugin[]
+  /**
+   * Statistics profile (--profile). Columns with statistics are drawn from them
+   * (values, frequencies, ranges, NULL rate, text length, row order; FK skew);
+   * config overrides, plugins and key columns take precedence.
+   */
+  profile?: import('../profile/types.js').Profile
 }
 
 /**
@@ -85,6 +104,8 @@ export interface ExistingData {
   existingUniqueValues: Map<string, Set<string>>
   /** Sequence name -> current value (for serial/identity columns) */
   sequenceValues: Map<string, number>
+  /** Column name -> current MAX() for single-column integer PK/UNIQUE columns */
+  maxIntValues?: Map<string, number>
 }
 
 /**

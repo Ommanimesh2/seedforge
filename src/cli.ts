@@ -16,19 +16,25 @@ import { PluginRegistry, loadSinglePlugin } from './plugins/index.js'
 import type { CliOverrides } from './config/types.js'
 import { buildInsertPlan } from './graph/index.js'
 import { generate } from './generate/index.js'
-import { buildCardinalityFromConfig } from './generate/cardinality.js'
+import { buildGenerationOverrides } from './generate/overrides.js'
+import { lookupByTable } from './generate/config.js'
 import { executeOutput, resolveOutputMode, OutputMode, ProgressReporter } from './output/index.js'
 import type { DatabaseSchema } from './types/schema.js'
 import type { Client } from 'pg'
 import { filterSchema } from './schema/filter.js'
 import { inspectSchema, formatInspectReport } from './schema/inspect.js'
 import { discoverSources, formatDiscoverySuggestion } from './discover/index.js'
+import { loadProfile, extractProfile } from './profile/profile.js'
+import { writeFileSync } from 'node:fs'
 
 const require = createRequire(import.meta.url)
 const pkg = require('../package.json') as { version: string }
 
 export interface CliOptions {
   db?: string
+  profile?: string
+  extractProfile?: string
+  sanitize?: boolean
   drizzle?: string
   prisma?: string
   jpa?: string
@@ -191,7 +197,7 @@ async function generateAndOutput(
   options: CliOptions,
   effectiveCount: number,
   effectiveSeed: number | undefined,
-  tableCardinalityConfigs?: Map<string, import('./generate/cardinality.js').TableCardinalityConfig>,
+  generationOverrides?: import('./generate/overrides.js').GenerationOverrides,
   aiConfig?: import('./ai/types.js').AIConfig,
 ): Promise<void> {
   const plan = buildInsertPlan(schema)
@@ -212,7 +218,10 @@ async function generateAndOutput(
     const { generateAITextPool } = await import('./ai/batch.js')
     const tableCounts = new Map<string, number>()
     for (const tableName of plan.ordered) {
-      tableCounts.set(tableName, effectiveCount)
+      tableCounts.set(
+        tableName,
+        lookupByTable(generationOverrides?.tableRowCounts, tableName) ?? effectiveCount,
+      )
     }
     aiTextPool = await generateAITextPool(schema, aiConfig, tableCounts, undefined, {
       quiet: options.quiet,
@@ -237,7 +246,7 @@ async function generateAndOutput(
       {
         globalRowCount: effectiveCount,
         seed: effectiveSeed,
-        tableCardinalityConfigs,
+        ...generationOverrides,
         aiTextPool,
       },
       progress,
@@ -257,7 +266,7 @@ async function generateAndOutput(
   const generationResult = await generate(schema, plan, generationClient, {
     globalRowCount: effectiveCount,
     seed: effectiveSeed,
-    tableCardinalityConfigs,
+    ...generationOverrides,
     aiTextPool,
   })
 
@@ -302,7 +311,7 @@ async function handleParserPath(
   effectiveSchema: string,
   effectiveCount: number,
   effectiveSeed: number | undefined,
-  tableCardinalityConfigs?: Map<string, import('./generate/cardinality.js').TableCardinalityConfig>,
+  generationOverrides?: import('./generate/overrides.js').GenerationOverrides,
   aiConfig?: import('./ai/types.js').AIConfig,
 ): Promise<void> {
   let client: Client | null = null
@@ -322,7 +331,7 @@ async function handleParserPath(
       options,
       effectiveCount,
       effectiveSeed,
-      tableCardinalityConfigs,
+      generationOverrides,
       aiConfig,
     )
   } finally {
@@ -351,6 +360,19 @@ export function createProgram(): Command {
     .option('--typeorm <path>', 'path to TypeORM entity classes directory')
     .option('--plugin <paths...>', 'paths to plugin modules to load')
     .option('--config <path>', 'path to .seedforge.yml config file')
+    .option(
+      '--profile <path>',
+      'statistics profile (from `seedforge profile`): row counts and per-column distributions to reproduce',
+    )
+    .option(
+      '--extract-profile <path>',
+      'write a statistics profile of --db to <path> (prefer `seedforge profile`)',
+    )
+    .option(
+      '--sanitize',
+      'with profile extraction: drop text values that could identify people',
+      false,
+    )
     .option('--count <number>', 'rows per table', (v) => parseInt(v, 10), 50)
     .option('--seed <number>', 'PRNG seed for deterministic output', (v) => parseInt(v, 10))
     .option('--dry-run', 'preview without executing', false)
@@ -396,6 +418,8 @@ Examples:
   $ seedforge --jpa ./src/main/java/com/example/entities/ --output seed.sql --dry-run
   $ seedforge --typeorm ./src/entities/ --output seed.sql --dry-run
   $ seedforge --config .seedforge.yml
+  $ seedforge profile --db postgres://prod/mydb --output profile.json --sanitize
+  $ seedforge --db postgres://localhost/staging --profile profile.json --fast
 `,
     )
     .action(async (options: CliOptions) => {
@@ -441,12 +465,59 @@ Examples:
       })
 
       const effectiveSchema = mergedConfig.connection.schema ?? options.schema ?? 'public'
+
+      // ─── seedforge profile: read pg_stats, write JSON, generate nothing ───
+      if (options.extractProfile) {
+        const url = mergedConfig.connection.url ?? options.db
+        if (!url || detectDatabaseType(url) !== DatabaseType.POSTGRES) {
+          throw new ConfigError('SF5050', 'Profile extraction needs a PostgreSQL --db connection', [
+            'Run it against the database you want to imitate (it reads only catalog statistics)',
+            'Run ANALYZE there first so the statistics are current',
+          ])
+        }
+        const pgClient = await connect({
+          connectionString: url,
+          schema: effectiveSchema,
+          skipProductionCheck: options.yes,
+        })
+        try {
+          const prof = await extractProfile(pgClient, effectiveSchema, {
+            sanitize: options.sanitize,
+          })
+          writeFileSync(options.extractProfile, JSON.stringify(prof, null, 1))
+          if (!options.quiet) {
+            const n = Object.keys(prof.tables).length
+            console.log(
+              `Wrote profile of ${n} table${n === 1 ? '' : 's'} to ${options.extractProfile}` +
+                (options.sanitize ? ' (sanitized)' : ''),
+            )
+          }
+        } finally {
+          await disconnect(pgClient)
+        }
+        return
+      }
       const effectiveCount = mergedConfig.count
       const effectiveSeed = mergedConfig.seed
-      const tableCardinalityConfigs =
+      let generationOverrides =
         Object.keys(mergedConfig.tables).length > 0
-          ? buildCardinalityFromConfig(mergedConfig.tables, effectiveSchema)
+          ? buildGenerationOverrides(mergedConfig.tables, effectiveSchema)
           : undefined
+
+      // Column-level `distribution` is accepted by the config schema but has no
+      // generator behind it yet; say so instead of silently ignoring it.
+      if (!options.quiet) {
+        for (const [t, tc] of Object.entries(mergedConfig.tables)) {
+          for (const [c, ov] of Object.entries(tc.columns ?? {})) {
+            if (ov.distribution !== undefined) {
+              console.warn(
+                `Warning: tables.${t}.columns.${c}.distribution is not supported yet and is ignored ` +
+                  `(use values/weights, or relationships.<fk>.distribution for FK cardinality)`,
+              )
+            }
+          }
+        }
+      }
 
       // Build AI config from CLI flags + config file
       const aiConfig =
@@ -498,6 +569,32 @@ Examples:
         }
       }
 
+      // Generator plugins feed every generation path below via generationOverrides
+      if (pluginRegistry.generatorCount > 0) {
+        generationOverrides = {
+          ...generationOverrides,
+          generatorPlugins: pluginRegistry.getGenerators(),
+        }
+      }
+
+      // Statistics profile: its row counts apply unless the config sets a count
+      if (options.profile) {
+        const prof = loadProfile(options.profile)
+        const counts = new Map(generationOverrides?.tableRowCounts ?? [])
+        for (const [name, t] of Object.entries(prof.tables)) {
+          const bare = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name
+          if (counts.has(name) || counts.has(bare) || counts.has(`${effectiveSchema}.${bare}`))
+            continue
+          counts.set(name, t.rowCount)
+        }
+        generationOverrides = { ...generationOverrides, profile: prof, tableRowCounts: counts }
+        if (!options.quiet && prof.sanitized) {
+          console.log(
+            'Profile is sanitized: text columns use generated text of the recorded length',
+          )
+        }
+      }
+
       // ─── Try parser plugin auto-detection ────────────────────────
       if (
         !connectionUrl &&
@@ -523,7 +620,7 @@ Examples:
             options,
             effectiveCount,
             effectiveSeed,
-            tableCardinalityConfigs,
+            generationOverrides,
             aiConfig,
           )
           return
@@ -569,7 +666,7 @@ Examples:
           effectiveSchema,
           effectiveCount,
           effectiveSeed,
-          tableCardinalityConfigs,
+          generationOverrides,
           aiConfig,
         )
         return
@@ -597,7 +694,7 @@ Examples:
           effectiveSchema,
           effectiveCount,
           effectiveSeed,
-          tableCardinalityConfigs,
+          generationOverrides,
           aiConfig,
         )
         return
@@ -625,7 +722,7 @@ Examples:
           effectiveSchema,
           effectiveCount,
           effectiveSeed,
-          tableCardinalityConfigs,
+          generationOverrides,
           aiConfig,
         )
         return
@@ -653,7 +750,7 @@ Examples:
           effectiveSchema,
           effectiveCount,
           effectiveSeed,
-          tableCardinalityConfigs,
+          generationOverrides,
           aiConfig,
         )
         return
@@ -740,7 +837,7 @@ Examples:
           options,
           effectiveCount,
           effectiveSeed,
-          tableCardinalityConfigs,
+          generationOverrides,
           aiConfig,
         )
       } else if (dbType === DatabaseType.MYSQL) {
@@ -750,7 +847,7 @@ Examples:
           effectiveSchema,
           effectiveCount,
           effectiveSeed,
-          tableCardinalityConfigs,
+          generationOverrides,
           aiConfig,
         )
       } else {
@@ -761,7 +858,7 @@ Examples:
           effectiveSchema,
           effectiveCount,
           effectiveSeed,
-          tableCardinalityConfigs,
+          generationOverrides,
           aiConfig,
         )
       }
@@ -796,6 +893,17 @@ export function rewriteInspectSubcommand(argv: string[]): string[] {
   // Preserve argv[0] (node) and argv[1] (script). Look at argv[2] for
   // the subcommand keyword.
   if (argv.length < 3) return argv
+  if (argv[2] === 'profile') {
+    // seedforge profile [--output <file>] ... -> --extract-profile <file> ...
+    const rest = argv.slice(3)
+    let out = 'profile.json'
+    const kept: string[] = []
+    for (let k = 0; k < rest.length; k++) {
+      if (rest[k] === '--output' || rest[k] === '-o') out = rest[++k] ?? out
+      else kept.push(rest[k])
+    }
+    return [argv[0], argv[1], '--extract-profile', out, ...kept]
+  }
   if (argv[2] !== 'inspect') return argv
   const rest = argv.slice(3)
   // Drop a duplicate --inspect if the user happened to pass it.
@@ -810,7 +918,7 @@ async function handleSqlitePath(
   options: CliOptions,
   effectiveCount: number,
   effectiveSeed: number | undefined,
-  tableCardinalityConfigs?: Map<string, import('./generate/cardinality.js').TableCardinalityConfig>,
+  generationOverrides?: import('./generate/overrides.js').GenerationOverrides,
   aiConfig?: import('./ai/types.js').AIConfig,
 ): Promise<void> {
   const { connectSqlite, disconnectSqlite, extractSqlitePath } =
@@ -845,7 +953,10 @@ async function handleSqlitePath(
       const { generateAITextPool } = await import('./ai/batch.js')
       const tableCounts = new Map<string, number>()
       for (const tableName of plan.ordered) {
-        tableCounts.set(tableName, effectiveCount)
+        tableCounts.set(
+          tableName,
+          lookupByTable(generationOverrides?.tableRowCounts, tableName) ?? effectiveCount,
+        )
       }
       aiTextPool = await generateAITextPool(schema, aiConfig, tableCounts, undefined, {
         quiet: options.quiet,
@@ -857,7 +968,7 @@ async function handleSqlitePath(
     const generationResult = await generate(schema, plan, null, {
       globalRowCount: effectiveCount,
       seed: effectiveSeed,
-      tableCardinalityConfigs,
+      ...generationOverrides,
       aiTextPool,
     })
 
@@ -928,7 +1039,7 @@ async function handleMysqlPath(
   effectiveSchema: string,
   effectiveCount: number,
   effectiveSeed: number | undefined,
-  tableCardinalityConfigs?: Map<string, import('./generate/cardinality.js').TableCardinalityConfig>,
+  generationOverrides?: import('./generate/overrides.js').GenerationOverrides,
   aiConfig?: import('./ai/types.js').AIConfig,
 ): Promise<void> {
   const adapter = await createAdapter(DatabaseType.MYSQL)
@@ -964,7 +1075,10 @@ async function handleMysqlPath(
       const { generateAITextPool } = await import('./ai/batch.js')
       const tableCounts = new Map<string, number>()
       for (const tableName of plan.ordered) {
-        tableCounts.set(tableName, effectiveCount)
+        tableCounts.set(
+          tableName,
+          lookupByTable(generationOverrides?.tableRowCounts, tableName) ?? effectiveCount,
+        )
       }
       aiTextPool = await generateAITextPool(schema, aiConfig, tableCounts, undefined, {
         quiet: options.quiet,
@@ -989,7 +1103,7 @@ async function handleMysqlPath(
         {
           globalRowCount: effectiveCount,
           seed: effectiveSeed,
-          tableCardinalityConfigs,
+          ...generationOverrides,
           aiTextPool,
         },
         progress,
@@ -1008,7 +1122,7 @@ async function handleMysqlPath(
     const generationResult = await generate(schema, plan, null, {
       globalRowCount: effectiveCount,
       seed: effectiveSeed,
-      tableCardinalityConfigs,
+      ...generationOverrides,
       aiTextPool,
     })
 
@@ -1080,7 +1194,7 @@ async function handlePostgresPath(
   effectiveSchema: string,
   effectiveCount: number,
   effectiveSeed: number | undefined,
-  tableCardinalityConfigs?: Map<string, import('./generate/cardinality.js').TableCardinalityConfig>,
+  generationOverrides?: import('./generate/overrides.js').GenerationOverrides,
   aiConfig?: import('./ai/types.js').AIConfig,
 ): Promise<void> {
   const client = await connect({
@@ -1100,7 +1214,7 @@ async function handlePostgresPath(
       options,
       effectiveCount,
       effectiveSeed,
-      tableCardinalityConfigs,
+      generationOverrides,
       aiConfig,
     )
   } finally {

@@ -9,10 +9,7 @@ import { existingDataQueryFailure } from '../errors/index.js'
  *
  * If any individual query fails, logs a warning and returns partial results.
  */
-export async function queryExistingData(
-  client: Client,
-  table: TableDef,
-): Promise<ExistingData> {
+export async function queryExistingData(client: Client, table: TableDef): Promise<ExistingData> {
   const result: ExistingData = {
     rowCount: 0,
     existingPKs: [],
@@ -42,9 +39,7 @@ export async function queryExistingData(
   // Query 2: Existing PK values
   if (table.primaryKey && table.primaryKey.columns.length > 0) {
     try {
-      const pkCols = table.primaryKey.columns
-        .map((col) => `"${col}"`)
-        .join(', ')
+      const pkCols = table.primaryKey.columns.map((col) => `"${col}"`).join(', ')
       const pkResult = await client.query(
         `SELECT ${pkCols} FROM "${schemaName}"."${tableName}" LIMIT 10000`,
       )
@@ -53,10 +48,7 @@ export async function queryExistingData(
       )
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err)
-      void existingDataQueryFailure(
-        `${schemaName}.${tableName}`,
-        `PK query failed: ${detail}`,
-      )
+      void existingDataQueryFailure(`${schemaName}.${tableName}`, `PK query failed: ${detail}`)
     }
   }
 
@@ -85,6 +77,35 @@ export async function queryExistingData(
     }
   }
 
+  // Query 3b: MAX() of single-column integer keys. The PK sample above is
+  // LIMIT 10000 with no ORDER BY, so its max is not the table's max.
+  const intTypes = new Set(['SMALLINT', 'INTEGER', 'BIGINT'])
+  const keyCols = new Set<string>()
+  if (table.primaryKey?.columns.length === 1) keyCols.add(table.primaryKey.columns[0])
+  for (const uc of table.uniqueConstraints) {
+    if (uc.columns.length === 1) keyCols.add(uc.columns[0])
+  }
+  for (const colName of keyCols) {
+    const col = table.columns.get(colName)
+    if (!col || !intTypes.has(col.dataType)) continue
+    try {
+      const maxResult = await client.query(
+        `SELECT MAX("${colName}")::text AS max FROM "${schemaName}"."${tableName}"`,
+      )
+      const max = maxResult.rows[0]?.max
+      if (max != null) {
+        result.maxIntValues ??= new Map()
+        result.maxIntValues.set(colName, Number(max))
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      void existingDataQueryFailure(
+        `${schemaName}.${tableName}`,
+        `MAX query failed for ${colName}: ${detail}`,
+      )
+    }
+  }
+
   // Query 4: Sequence state for auto-increment columns
   for (const [, column] of table.columns) {
     if (!column.isAutoIncrement) continue
@@ -95,9 +116,7 @@ export async function queryExistingData(
       )
       const seqName = seqResult.rows[0]?.seq_name
       if (seqName) {
-        const lastValResult = await client.query(
-          `SELECT last_value FROM ${seqName}`,
-        )
+        const lastValResult = await client.query(`SELECT last_value FROM ${seqName}`)
         const lastValue = lastValResult.rows[0]?.last_value
         if (lastValue != null) {
           result.sequenceValues.set(seqName, Number(lastValue))

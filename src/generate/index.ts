@@ -1,7 +1,7 @@
 // Public API
 export { generate } from './generate.js'
 export { generateFromSchema } from './generate-from-schema.js'
-export { createGenerationConfig, getRowCount } from './config.js'
+export { createGenerationConfig, getRowCount, lookupByTable } from './config.js'
 
 // Distributions
 export {
@@ -56,6 +56,7 @@ export {
   type CardinalityDistribution,
   type TableCardinalityConfig,
 } from './cardinality.js'
+export { buildGenerationOverrides, type GenerationOverrides } from './overrides.js'
 
 // Types
 export type {

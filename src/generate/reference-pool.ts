@@ -1,5 +1,6 @@
 import type { Faker } from '@faker-js/faker'
 import type { ReferencePool } from './types.js'
+import { appendAll } from './append.js'
 
 /**
  * Manages FK reference pools per table.
@@ -13,14 +14,10 @@ export class ReferencePoolManager {
    * Initialize a pool from existing data (called before generation starts for each table).
    * If the pool already exists, merges new values.
    */
-  initFromExisting(
-    tableName: string,
-    columns: string[],
-    existingPKs: unknown[][],
-  ): void {
+  initFromExisting(tableName: string, columns: string[], existingPKs: unknown[][]): void {
     const existing = this.pools.get(tableName)
     if (existing) {
-      existing.values.push(...existingPKs)
+      appendAll(existing.values, existingPKs)
     } else {
       this.pools.set(tableName, {
         tableName,
@@ -37,7 +34,7 @@ export class ReferencePoolManager {
   addGenerated(tableName: string, newPKs: unknown[][]): void {
     const existing = this.pools.get(tableName)
     if (existing) {
-      existing.values.push(...newPKs)
+      appendAll(existing.values, newPKs)
     } else {
       this.pools.set(tableName, {
         tableName,

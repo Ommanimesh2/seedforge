@@ -3,7 +3,7 @@ import { resolveTable } from '../types/resolve.js'
 import { buildInsertPlan } from '../graph/plan.js'
 import type { DependencyEdge } from '../graph/types.js'
 import type { GenerationConfig, GenerationResult, ExistingData } from './types.js'
-import { createGenerationConfig, getRowCount } from './config.js'
+import { createGenerationConfig, getRowCount, lookupByTable } from './config.js'
 import { createSeededFaker } from '../mapping/seeded-faker.js'
 import { mapTable } from '../mapping/mapper.js'
 import { ReferencePoolManager } from './reference-pool.js'
@@ -12,6 +12,7 @@ import { generateTableRows } from './generate-table.js'
 import { generateDeferredUpdates } from './deferred-updates.js'
 import { resolveCardinalityForTable } from './cardinality.js'
 import { generationFailure } from '../errors/index.js'
+import { appendAll } from './append.js'
 
 /**
  * Empty ExistingData used when no database client is available.
@@ -138,7 +139,7 @@ export function generateFromSchema(
 
       const deferredFKColumns = deferredColumnMap.get(tableName) ?? new Set()
       let fkAssignments: Map<string, unknown[][]> | undefined
-      const cardinalityConfig = genConfig.tableCardinalityConfigs?.get(tableName)
+      const cardinalityConfig = lookupByTable(genConfig.tableCardinalityConfigs, tableName)
       if (cardinalityConfig && cardinalityConfig.size > 0) {
         const rowCount = getRowCount(genConfig, tableName)
         if (rowCount > 0) {
@@ -183,7 +184,7 @@ export function generateFromSchema(
           referencePool,
           faker,
         })
-        result.deferredUpdates.push(...updates)
+        appendAll(result.deferredUpdates, updates)
       }
 
       result.tables.set(tableName, tableResult)
@@ -216,7 +217,7 @@ export function generateFromSchema(
         referencePool,
         faker,
       })
-      result.deferredUpdates.push(...updates)
+      appendAll(result.deferredUpdates, updates)
     } catch (err) {
       if (err instanceof Error && 'code' in err) {
         throw err

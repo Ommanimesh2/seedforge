@@ -99,6 +99,20 @@ export interface TableDef {
   checkConstraints: CheckConstraintDef[]
   indexes: IndexDef[]
   comment: string | null
+  /** Set on a partitioned table (Postgres): generated partition keys are kept inside the bounds */
+  partitioning?: PartitioningDef
+}
+
+export interface PartitioningDef {
+  /** The (single) partition key column */
+  column: string
+  strategy: 'range' | 'list'
+  /** RANGE: one entry per partition; null = MINVALUE / MAXVALUE */
+  ranges?: { from: string | null; to: string | null }[]
+  /** LIST: every value any partition accepts */
+  values?: string[]
+  /** A DEFAULT partition exists, so any value is accepted */
+  hasDefault: boolean
 }
 
 export interface EnumDef {

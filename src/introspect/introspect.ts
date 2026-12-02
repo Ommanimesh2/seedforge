@@ -7,11 +7,9 @@ import { queryPrimaryKeys } from './queries/primary-keys.js'
 import { queryForeignKeys } from './queries/foreign-keys.js'
 import { queryUniqueConstraints, queryIndexes } from './queries/unique-indexes.js'
 import { queryCheckConstraints } from './queries/check-constraints.js'
+import { queryPartitioning } from './queries/partitions.js'
 
-export async function introspect(
-  client: pg.Client,
-  schema: string,
-): Promise<DatabaseSchema> {
+export async function introspect(client: pg.Client, schema: string): Promise<DatabaseSchema> {
   try {
     // Step 1: Fetch enums first (needed for column type resolution)
     const enums = await queryEnums(client, schema)
@@ -25,6 +23,7 @@ export async function introspect(
     const uniqueConstraints = await queryUniqueConstraints(client, schema)
     const indexes = await queryIndexes(client, schema)
     const checkConstraints = await queryCheckConstraints(client, schema)
+    const partitioning = await queryPartitioning(client, schema)
 
     // Step 4: Merge results into tables
     for (const [tableName, table] of tables) {
@@ -48,6 +47,9 @@ export async function introspect(
       // CHECK constraints
       const checks = checkConstraints.get(tableName) ?? []
       table.checkConstraints = checks
+
+      const part = partitioning.get(tableName)
+      if (part) table.partitioning = part
 
       // Propagate CHECK-inferred enum values to columns
       propagateCheckValues(table.columns, checks)

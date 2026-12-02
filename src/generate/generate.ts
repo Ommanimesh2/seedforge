@@ -2,12 +2,8 @@ import type { Client } from 'pg'
 import type { DatabaseSchema } from '../types/schema.js'
 import { resolveTable } from '../types/resolve.js'
 import type { InsertPlan } from '../graph/types.js'
-import type {
-  GenerationConfig,
-  GenerationResult,
-  ExistingData,
-} from './types.js'
-import { createGenerationConfig, getRowCount } from './config.js'
+import type { GenerationConfig, GenerationResult, ExistingData } from './types.js'
+import { createGenerationConfig, getRowCount, lookupByTable } from './config.js'
 import { createSeededFaker } from '../mapping/seeded-faker.js'
 import { mapTable } from '../mapping/mapper.js'
 import { ReferencePoolManager } from './reference-pool.js'
@@ -18,6 +14,7 @@ import { generateDeferredUpdates } from './deferred-updates.js'
 import { resolveCardinalityForTable } from './cardinality.js'
 import type { DependencyEdge } from '../graph/types.js'
 import { generationFailure } from '../errors/index.js'
+import { appendAll } from './append.js'
 
 /**
  * Empty ExistingData used when no database client is provided.
@@ -87,8 +84,7 @@ export async function generate(
       const refTable = `${fk.referencedSchema}.${fk.referencedTable}`
       if (refTable === tableName) {
         // This is a self-referencing FK
-        const existing =
-          deferredColumnMap.get(tableName) ?? new Set<string>()
+        const existing = deferredColumnMap.get(tableName) ?? new Set<string>()
         for (const col of fk.columns) {
           existing.add(col)
         }
@@ -141,7 +137,7 @@ export async function generate(
       // b2. Resolve cardinality configs for this table (if any)
       const deferredFKColumns = deferredColumnMap.get(tableName) ?? new Set()
       let fkAssignments: Map<string, unknown[][]> | undefined
-      const cardinalityConfig = genConfig.tableCardinalityConfigs?.get(tableName)
+      const cardinalityConfig = lookupByTable(genConfig.tableCardinalityConfigs, tableName)
       if (cardinalityConfig && cardinalityConfig.size > 0) {
         const rowCount = getRowCount(genConfig, tableName)
         if (rowCount > 0) {
@@ -188,7 +184,7 @@ export async function generate(
           referencePool,
           faker,
         })
-        result.deferredUpdates.push(...updates)
+        appendAll(result.deferredUpdates, updates)
       }
 
       // f. Store results
@@ -223,7 +219,7 @@ export async function generate(
         referencePool,
         faker,
       })
-      result.deferredUpdates.push(...updates)
+      appendAll(result.deferredUpdates, updates)
     } catch (err) {
       if (err instanceof Error && 'code' in err) {
         throw err
