@@ -9,6 +9,7 @@ export {
   type IndexDef,
   type TableDef,
   type EnumDef,
+  type PartitioningDef,
   type DatabaseSchema,
 } from './schema.js'
 export { resolveTable } from './resolve.js'

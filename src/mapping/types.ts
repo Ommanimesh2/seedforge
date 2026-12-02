@@ -18,6 +18,8 @@ export enum MappingSource {
   FOREIGN_KEY = 'FOREIGN_KEY',
   AUTO_INCREMENT = 'AUTO_INCREMENT',
   AI_TEXT = 'AI_TEXT',
+  PLUGIN = 'PLUGIN',
+  PROFILE = 'PROFILE',
 }
 
 export type GeneratorFn = (faker: Faker, rowIndex: number) => unknown

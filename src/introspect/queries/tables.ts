@@ -40,6 +40,7 @@ export async function queryTables(
     JOIN pg_namespace n ON c.relnamespace = n.oid
     WHERE n.nspname = $1
       AND c.relkind IN ('r', 'p')
+      AND NOT c.relispartition -- partitions are filled through their parent
     ORDER BY c.relname`,
     [schema],
   )
@@ -80,10 +81,7 @@ export async function queryTables(
   for (const row of columnsResult.rows) {
     const dataType = mapNativeType(row.data_type, row.udt_name)
     const isAutoIncrement = isSerialType(row.column_default)
-    const isGenerated = isGeneratedColumn(
-      row.generation_expression,
-      row.identity_generation,
-    )
+    const isGenerated = isGeneratedColumn(row.generation_expression, row.identity_generation)
 
     // Resolve enum values
     let enumValues: string[] | null = null

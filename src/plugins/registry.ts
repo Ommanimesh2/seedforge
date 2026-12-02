@@ -3,11 +3,7 @@
  */
 
 import type { ColumnDef } from '../types/schema.js'
-import type {
-  SchemaParserPlugin,
-  GeneratorPlugin,
-  SeedforgePlugin,
-} from './types.js'
+import type { SchemaParserPlugin, GeneratorPlugin, SeedforgePlugin } from './types.js'
 import { validateParserPlugin, validateGeneratorPlugin } from './validate.js'
 
 export class PluginRegistry {
@@ -97,18 +93,8 @@ export class PluginRegistry {
    *
    * Generators are checked in priority order (highest first).
    */
-  applyGeneratorPlugins(
-    column: ColumnDef,
-  ): GeneratorPlugin | undefined {
-    const colNameLower = column.name.toLowerCase()
-
-    for (const gen of this.generators) {
-      if (matchesColumnPatterns(colNameLower, gen.columnPatterns)) {
-        return gen
-      }
-    }
-
-    return undefined
+  applyGeneratorPlugins(column: ColumnDef): GeneratorPlugin | undefined {
+    return findGeneratorPlugin(this.generators, column)
   }
 
   // -------------------------------------------------------------------------
@@ -132,10 +118,24 @@ export class PluginRegistry {
 
 import type { GeneratorColumnPattern } from './types.js'
 
-function matchesColumnPatterns(
-  colNameLower: string,
-  patterns: GeneratorColumnPattern[],
-): boolean {
+/**
+ * First generator plugin (in the given order) whose column patterns match.
+ * Pass generators sorted by priority, highest first (as getGenerators() returns them).
+ */
+export function findGeneratorPlugin(
+  generators: readonly GeneratorPlugin[],
+  column: ColumnDef,
+): GeneratorPlugin | undefined {
+  const colNameLower = column.name.toLowerCase()
+  for (const gen of generators) {
+    if (matchesColumnPatterns(colNameLower, gen.columnPatterns)) {
+      return gen
+    }
+  }
+  return undefined
+}
+
+function matchesColumnPatterns(colNameLower: string, patterns: GeneratorColumnPattern[]): boolean {
   for (const pattern of patterns) {
     // Check exact names
     if (pattern.names) {

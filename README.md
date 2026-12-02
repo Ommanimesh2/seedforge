@@ -198,6 +198,8 @@ See [USAGE.md](USAGE.md) for the full programmatic API reference with examples.
 - **Composite keys** -- handles composite primary keys and composite foreign keys
 - **Safe emails** -- all generated emails use RFC 2606 reserved domains (@example.com)
 - **Deterministic output** -- pass `--seed` to get identical data every time, for reproducible CI/CD
+- **Statistics profiles** -- `seedforge profile` captures a Postgres database's planner statistics; `--profile` generates data with the same row counts, value frequencies, ranges, NULL rates, text lengths, row order and foreign-key skew, without reading a single row
+- **Partitioned tables** -- RANGE and LIST partition keys stay inside the partition bounds; partitions are filled through their parent
 
 ### Relationships
 - **Foreign key resolution** -- topologically sorts tables and inserts in dependency order; supports one-to-one, one-to-many, and many-to-many (via join tables) out of the box
@@ -367,6 +369,37 @@ This is the same data structure the in-browser [playground](https://seedforge.om
 "detected schema" panel, so you can verify locally what the CLI will do
 before you run it against a real database.
 
+### Production-shaped data (`seedforge profile` + `--profile`)
+
+Default data has the right types but not the right *shape*: a status column is
+uniformly random, dates cover the last two years, every user has about the
+same number of posts. Query plans and migration timings on such data can be far
+off. A statistics profile fixes that without copying any data:
+
+```bash
+# 1. Against the database to imitate (reads only pg_class / pg_stats; run ANALYZE first)
+seedforge profile --db $PROD_READONLY_URL --output profile.json --sanitize
+
+# 2. Against an empty copy of the schema
+seedforge --db $SCRATCH_URL --profile profile.json --fast --seed 42
+```
+
+What the profile drives, per column: row counts (`reltuples`), NULL rate,
+most-common values at their frequencies, the histogram for the remaining
+values, the number of distinct values, average text width, and correlation
+with row order. Unique integer keys follow the source's key range, and
+single-column foreign keys are drawn from the child column's own
+distribution and snapped to an existing parent, so "a few users own most
+posts" survives. Config overrides, plugins and keys take precedence; columns
+without statistics use the normal mappings.
+
+`--sanitize` keeps the profile from carrying personal data: string and JSON
+columns lose their histograms, and their most-common values are kept only for
+enum-like columns (50 distinct values or fewer). `pg_stats` otherwise holds
+real values, up to 100 common values and 101 histogram bounds per column.
+Not reproduced: correlations *between* columns (each column is drawn on its own)
+and the internal structure of JSON values.
+
 ## How It Works
 
 1. **Introspect** -- connects to your database and reads the catalog (pg_catalog, information_schema, or sqlite_master), or parses your ORM schema files (Prisma, Drizzle, TypeORM, JPA)
@@ -435,6 +468,29 @@ export default plugin
 ```bash
 seedforge --plugin ./my-parser-plugin.ts --output seed.sql
 ```
+
+A generator plugin supplies values for columns whose names match its patterns:
+
+```typescript
+// sku-plugin.ts
+import type { GeneratorPlugin } from '@otg-dev/seedforge'
+
+const plugin: GeneratorPlugin = {
+  name: 'sku',
+  version: '1.0.0',
+  priority: 10, // > 0 replaces built-in name heuristics; <= 0 only fills columns with no better match
+  columnPatterns: [{ names: ['sku'], suffixes: ['_sku'] }],
+  generate: (column, faker, rowIndex) => `SKU-${String(rowIndex).padStart(6, '0')}`,
+}
+
+export default plugin
+```
+
+```bash
+seedforge --db postgres://localhost/mydb --plugin ./sku-plugin.ts
+```
+
+Precedence, highest first: foreign keys (always valid parent ids), column overrides in `.seedforge.yml`, enum and `CHECK (... IN ...)` values (plugins never replace these, the database would reject them), plugins by priority, then built-in heuristics. Integer primary keys with no better match get sequential ids starting after the table's current `MAX()`.
 
 ## How seedforge compares
 

@@ -7,14 +7,10 @@ export type {
 } from './types.js'
 
 // Validation
-export {
-  validateParserPlugin,
-  validateGeneratorPlugin,
-  validatePlugin,
-} from './validate.js'
+export { validateParserPlugin, validateGeneratorPlugin, validatePlugin } from './validate.js'
 
 // Registry
-export { PluginRegistry } from './registry.js'
+export { PluginRegistry, findGeneratorPlugin } from './registry.js'
 
 // Loader
 export {

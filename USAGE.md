@@ -546,6 +546,13 @@ tables:
         values: [Engineering, Marketing, Sales, Support]
 ```
 
+Notes:
+
+- Overrides apply in every mode (`--fast` COPY, batched INSERT, `--output`), for PostgreSQL, MySQL and SQLite. Table keys can be bare (`users`) or schema-qualified (`public.users`).
+- A column with `values` or `generator` gets no NULLs unless you also set `nullable`. Columns without an override keep the default 10% NULL rate for nullable columns.
+- `nullable` also works on a nullable foreign-key column (that share of rows gets no parent).
+- Column-level `distribution` is not supported yet; Seedforge prints a warning and ignores it. For skewed foreign keys use `relationships.<fk>.distribution`.
+
 ### Relationship Cardinality
 
 Control how many child rows are generated per parent row:
@@ -726,6 +733,23 @@ const result = await seed('postgres://localhost/testdb', {
   batchSize: 1000, // Larger batches for better throughput
 })
 ```
+
+### Production-Shaped Data From Statistics
+
+```bash
+# Capture planner statistics (no rows are read). Run ANALYZE first.
+seedforge profile --db postgres://readonly@prod/app --output profile.json --sanitize
+
+# Generate the same shape into an empty copy of the schema
+seedforge --db postgres://localhost/scratch --profile profile.json --fast --seed 42
+```
+
+Row counts come from the profile unless `tables.<name>.count` is set in the
+config. Column overrides in `.seedforge.yml` still win over the profile.
+The profile file is JSON (`{ "version": 1, "tables": { "<table>": { "rowCount": n,
+"columns": { "<col>": { "nullFrac", "nDistinct", "avgWidth", "correlation",
+"mcv", "mcf", "hist" } } } } }`); a raw dump of `pg_stats` with the same
+snake_case names is accepted too.
 
 ### Weighted Enum Values
 

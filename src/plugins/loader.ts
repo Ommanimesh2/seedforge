@@ -31,9 +31,7 @@ export interface LoadPluginsOptions {
  *
  * @returns Array of validated SeedforgePlugin objects
  */
-export async function loadPlugins(
-  options: LoadPluginsOptions = {},
-): Promise<SeedforgePlugin[]> {
+export async function loadPlugins(options: LoadPluginsOptions = {}): Promise<SeedforgePlugin[]> {
   const projectRoot = options.projectRoot ?? process.cwd()
   const autoDetect = options.autoDetect ?? true
   const results: SeedforgePlugin[] = []
@@ -85,15 +83,14 @@ export async function loadSinglePlugin(
   let mod: unknown
 
   // Determine if specifier is a relative/absolute file path or a package name
-  const isPath = specifier.startsWith('.') ||
+  const isPath =
+    specifier.startsWith('.') ||
     specifier.startsWith('/') ||
     specifier.endsWith('.ts') ||
     specifier.endsWith('.js')
 
   if (isPath) {
-    const absolutePath = isAbsolute(specifier)
-      ? specifier
-      : resolve(projectRoot, specifier)
+    const absolutePath = isAbsolute(specifier) ? specifier : resolve(projectRoot, specifier)
 
     if (!existsSync(absolutePath)) {
       throw new PluginError(
@@ -115,10 +112,7 @@ export async function loadSinglePlugin(
       throw new PluginError(
         'SF6001',
         `Failed to import plugin file: ${absolutePath}`,
-        [
-          'Ensure the file is a valid ES module',
-          'Check for syntax errors in the plugin',
-        ],
+        ['Ensure the file is a valid ES module', 'Check for syntax errors in the plugin'],
         { specifier, absolutePath, detail },
       )
     }
@@ -131,10 +125,7 @@ export async function loadSinglePlugin(
       throw new PluginError(
         'SF6001',
         `Failed to import plugin package: ${specifier}`,
-        [
-          `Run: npm install ${specifier}`,
-          'Check the package name is correct',
-        ],
+        [`Run: npm install ${specifier}`, 'Check the package name is correct'],
         { specifier, detail },
       )
     }
@@ -203,34 +194,29 @@ export function discoverPluginPackages(projectRoot: string): string[] {
  */
 function extractPluginExport(mod: unknown, specifier: string): unknown {
   if (mod === null || typeof mod !== 'object') {
-    throw new PluginError(
-      'SF6001',
-      `Plugin "${specifier}" did not export an object`,
-      ['Plugin modules must export a SeedforgePlugin object'],
-    )
+    throw new PluginError('SF6001', `Plugin "${specifier}" did not export an object`, [
+      'Plugin modules must export a SeedforgePlugin object',
+    ])
   }
 
   const moduleObj = mod as Record<string, unknown>
 
-  // 1. Default export
-  if (moduleObj.default !== undefined && typeof moduleObj.default === 'object' && moduleObj.default !== null) {
-    const defaultExport = moduleObj.default as Record<string, unknown>
-    if (defaultExport.type === 'parser' || defaultExport.type === 'generator') {
-      return defaultExport
+  // Candidates in order: default export, named `plugin` export, the module itself.
+  // Each may be a wrapped { type, plugin } object or a bare plugin (as in the README),
+  // whose kind is inferred from its shape.
+  const candidates = [moduleObj.default, moduleObj.plugin, moduleObj]
+  for (const c of candidates) {
+    if (c === null || typeof c !== 'object') continue
+    const obj = c as Record<string, unknown>
+    if (obj.type === 'parser' || obj.type === 'generator') {
+      return obj
     }
-  }
-
-  // 2. Named export `plugin`
-  if (moduleObj.plugin !== undefined && typeof moduleObj.plugin === 'object' && moduleObj.plugin !== null) {
-    const pluginExport = moduleObj.plugin as Record<string, unknown>
-    if (pluginExport.type === 'parser' || pluginExport.type === 'generator') {
-      return pluginExport
+    if (typeof obj.parse === 'function' && typeof obj.detect === 'function') {
+      return { type: 'parser', plugin: obj }
     }
-  }
-
-  // 3. Module itself
-  if (moduleObj.type === 'parser' || moduleObj.type === 'generator') {
-    return moduleObj
+    if (typeof obj.generate === 'function' && Array.isArray(obj.columnPatterns)) {
+      return { type: 'generator', plugin: obj }
+    }
   }
 
   throw new PluginError(

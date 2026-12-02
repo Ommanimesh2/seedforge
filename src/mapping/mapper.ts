@@ -1,17 +1,13 @@
 import type { ColumnDef, TableDef, CheckConstraintDef } from '../types/schema.js'
 import { NormalizedType } from '../types/schema.js'
-import {
-  ConfidenceLevel,
-  MappingSource,
-  type ColumnMapping,
-  type MappingResult,
-} from './types.js'
+import { ConfidenceLevel, MappingSource, type ColumnMapping, type MappingResult } from './types.js'
 import { normalizeColumnName } from './normalize.js'
 import { buildRegistry, type Registry } from './registry.js'
 import { handleEnumValues, handleCheckConstraint } from './constraint-handlers.js'
 import { createSafeEmailGenerator } from './safe-email.js'
 import { getTypeFallback } from './type-fallback.js'
 import { scoreColumn } from './token-scorer.js'
+import { adaptToColumnType } from './type-compat.js'
 
 // Build the registry once at module load time
 let registry: Registry | null = null
@@ -65,7 +61,11 @@ export function mapColumn(
 
   // 3. For JSON/JSONB/ARRAY columns, skip name heuristics — they produce string values
   //    that are invalid for structured types. Go straight to type fallback.
-  if (column.dataType === NormalizedType.JSON || column.dataType === NormalizedType.JSONB || column.dataType === NormalizedType.ARRAY) {
+  if (
+    column.dataType === NormalizedType.JSON ||
+    column.dataType === NormalizedType.JSONB ||
+    column.dataType === NormalizedType.ARRAY
+  ) {
     const fallback = getTypeFallback(column)
     return {
       column: column.name,
@@ -96,10 +96,13 @@ export function mapColumn(
       }
 
       // Special handling for email generators: use safe email
-      const generator =
+      const picked =
         exactMatch.domain === 'contact' && exactMatch.fakerMethod.includes('email')
           ? safeEmailGenerator
           : exactMatch.generator
+      // The name may promise a type the column doesn't have (e.g. "amount" on an INTEGER)
+      const generator = adaptToColumnType(picked, column)
+      if (!generator) continue
 
       return {
         column: column.name,
@@ -124,10 +127,12 @@ export function mapColumn(
       }
 
       // Special handling for email generators: use safe email
-      const generator =
+      const candidate =
         entry.domain === 'contact' && entry.fakerMethod.includes('email')
           ? safeEmailGenerator
           : entry.generator
+      const generator = adaptToColumnType(candidate, column)
+      if (!generator) continue
 
       return {
         column: column.name,
@@ -148,11 +153,13 @@ export function mapColumn(
       if (entry.domain === 'boolean' && column.dataType !== NormalizedType.BOOLEAN) {
         continue
       }
+      const generator = adaptToColumnType(entry.generator, column)
+      if (!generator) continue
 
       return {
         column: column.name,
         table: tableName,
-        generator: entry.generator,
+        generator,
         confidence: ConfidenceLevel.MEDIUM,
         source: MappingSource.PREFIX,
         fakerMethod: entry.fakerMethod,
@@ -168,11 +175,13 @@ export function mapColumn(
       if (entry.domain === 'boolean' && column.dataType !== NormalizedType.BOOLEAN) {
         continue
       }
+      const generator = adaptToColumnType(entry.generator, column)
+      if (!generator) continue
 
       return {
         column: column.name,
         table: tableName,
-        generator: entry.generator,
+        generator,
         confidence: ConfidenceLevel.MEDIUM,
         source: MappingSource.PATTERN,
         fakerMethod: entry.fakerMethod,
@@ -218,10 +227,7 @@ export function mapColumn(
  * Maps all columns in a table to faker generators.
  * Returns a MappingResult with all mappings and any unmapped columns.
  */
-export function mapTable(
-  table: TableDef,
-  checkConstraints?: CheckConstraintDef[],
-): MappingResult {
+export function mapTable(table: TableDef, checkConstraints?: CheckConstraintDef[]): MappingResult {
   const mappings = new Map<string, ColumnMapping>()
   const unmapped: string[] = []
   const constraints = checkConstraints ?? table.checkConstraints

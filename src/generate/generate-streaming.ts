@@ -3,7 +3,7 @@ import type { DatabaseSchema, TableDef } from '../types/schema.js'
 import { resolveTable } from '../types/resolve.js'
 import type { DependencyEdge, InsertPlan } from '../graph/types.js'
 import type { DeferredUpdate, GenerationConfig, Row, ExistingData } from './types.js'
-import { createGenerationConfig, getRowCount } from './config.js'
+import { createGenerationConfig, getRowCount, lookupByTable } from './config.js'
 import { createSeededFaker } from '../mapping/seeded-faker.js'
 import { mapTable } from '../mapping/mapper.js'
 import { ReferencePoolManager } from './reference-pool.js'
@@ -13,6 +13,7 @@ import { generateTableStream, type TableStreamMeta } from './generate-table.js'
 import { generateDeferredUpdates } from './deferred-updates.js'
 import { resolveCardinalityForTable } from './cardinality.js'
 import { generationFailure } from '../errors/index.js'
+import { appendAll } from './append.js'
 
 /**
  * Per-table info passed to a streaming consumer.
@@ -193,7 +194,7 @@ export async function generateAndStream(
 
       const deferredFKColumns = deferredColumnMap.get(tableName) ?? new Set<string>()
       let fkAssignments: Map<string, unknown[][]> | undefined
-      const cardinalityConfig = genConfig.tableCardinalityConfigs?.get(tableName)
+      const cardinalityConfig = lookupByTable(genConfig.tableCardinalityConfigs, tableName)
       if (cardinalityConfig && cardinalityConfig.size > 0) {
         const rowCount = getRowCount(genConfig, tableName)
         if (rowCount > 0) {
@@ -259,7 +260,7 @@ export async function generateAndStream(
             referencePool,
             faker,
           })
-          deferredUpdates.push(...updates)
+          appendAll(deferredUpdates, updates)
         }
       }
     } catch (err) {
@@ -298,7 +299,7 @@ export async function generateAndStream(
         referencePool,
         faker,
       })
-      deferredUpdates.push(...updates)
+      appendAll(deferredUpdates, updates)
     } catch (err) {
       if (err instanceof Error && 'code' in err) {
         throw err
