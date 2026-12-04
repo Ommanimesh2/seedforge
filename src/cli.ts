@@ -35,6 +35,7 @@ export interface CliOptions {
   profile?: string
   extractProfile?: string
   sanitize?: boolean
+  jsonSample?: number
   drizzle?: string
   prisma?: string
   jpa?: string
@@ -373,6 +374,12 @@ export function createProgram(): Command {
       'with profile extraction: drop text values that could identify people',
       false,
     )
+    .option(
+      '--json-sample <number>',
+      'with profile extraction: json/jsonb documents to sample per column for structure statistics (0: catalog statistics only)',
+      (v) => parseInt(v, 10),
+      5000,
+    )
     .option('--count <number>', 'rows per table', (v) => parseInt(v, 10), 50)
     .option('--seed <number>', 'PRNG seed for deterministic output', (v) => parseInt(v, 10))
     .option('--dry-run', 'preview without executing', false)
@@ -471,7 +478,7 @@ Examples:
         const url = mergedConfig.connection.url ?? options.db
         if (!url || detectDatabaseType(url) !== DatabaseType.POSTGRES) {
           throw new ConfigError('SF5050', 'Profile extraction needs a PostgreSQL --db connection', [
-            'Run it against the database you want to imitate (it reads only catalog statistics)',
+            'Run it against the database you want to imitate (it reads catalog statistics, plus a sample of json/jsonb documents unless --json-sample 0)',
             'Run ANALYZE there first so the statistics are current',
           ])
         }
@@ -483,6 +490,10 @@ Examples:
         try {
           const prof = await extractProfile(pgClient, effectiveSchema, {
             sanitize: options.sanitize,
+            jsonSample: Number.isFinite(options.jsonSample) ? options.jsonSample : 5000,
+            onWarning: (m) => {
+              if (!options.quiet) console.error(`warning: ${m}`)
+            },
           })
           writeFileSync(options.extractProfile, JSON.stringify(prof, null, 1))
           if (!options.quiet) {
