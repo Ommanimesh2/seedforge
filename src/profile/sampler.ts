@@ -3,6 +3,8 @@ import type { ColumnDef } from '../types/schema.js'
 import { NormalizedType } from '../types/schema.js'
 import type { ColumnStats } from './types.js'
 import { absDistinct } from './profile.js'
+import { corpus, lognormalLength } from './text.js'
+import { buildJsonSampler } from './json-shape.js'
 
 /** Draws one non-NULL value for row i. NULLs are rolled by the caller from nullFrac. */
 export type Sampler = (faker: Faker, i: number) => unknown
@@ -88,6 +90,11 @@ export function buildSampler(
       rowCount,
       stats.correlation ?? 0,
     )
+  }
+  if (kind === 'json' && stats.json) {
+    // documents built from the sampled structure; whole-value MCVs and the
+    // histogram (at most ~100 documents under 1 kB) are not used
+    return buildJsonSampler(stats.json, Math.max(1, rowCount * nonNull))
   }
   return textSampler(kind, column, mcv, mcf, hist, nonNull, distinct, rowCount, stats.avgWidth ?? 8)
 }
@@ -208,25 +215,6 @@ function numericSampler(
     }
     return finish(fromHist(faker))
   }
-}
-
-const corpora = new WeakMap<Faker, string>()
-function corpus(faker: Faker): string {
-  let c = corpora.get(faker)
-  if (!c) {
-    c = faker.lorem.words(40_000)
-    corpora.set(faker, c)
-  }
-  return c
-}
-
-function lognormalLength(faker: Faker, mean: number): number {
-  const sigma = 0.8
-  const mu = Math.log(Math.max(1, mean)) - (sigma * sigma) / 2
-  const u1 = Math.max(1e-12, faker.number.float({ min: 0, max: 1 }))
-  const u2 = faker.number.float({ min: 0, max: 1 })
-  const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2)
-  return Math.max(1, Math.round(Math.exp(mu + sigma * z)))
 }
 
 function textSampler(

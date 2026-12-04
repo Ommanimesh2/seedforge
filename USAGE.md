@@ -737,7 +737,8 @@ const result = await seed('postgres://localhost/testdb', {
 ### Production-Shaped Data From Statistics
 
 ```bash
-# Capture planner statistics (no rows are read). Run ANALYZE first.
+# Capture planner statistics, plus the structure of a sample of json/jsonb
+# documents (--json-sample N, default 5000; 0 to skip). Run ANALYZE first.
 seedforge profile --db postgres://readonly@prod/app --output profile.json --sanitize
 
 # Generate the same shape into an empty copy of the schema
@@ -748,8 +749,10 @@ Row counts come from the profile unless `tables.<name>.count` is set in the
 config. Column overrides in `.seedforge.yml` still win over the profile.
 The profile file is JSON (`{ "version": 1, "tables": { "<table>": { "rowCount": n,
 "columns": { "<col>": { "nullFrac", "nDistinct", "avgWidth", "correlation",
-"mcv", "mcf", "hist" } } } } }`); a raw dump of `pg_stats` with the same
-snake_case names is accepted too.
+"mcv", "mcf", "hist", "json" } } } } }`); a raw dump of `pg_stats` with the same
+snake_case names is accepted too. `json` (json/jsonb columns only) is the
+document structure summary; when present, documents are built from it instead
+of from the column's common values.
 
 ### Weighted Enum Values
 

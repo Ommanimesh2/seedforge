@@ -198,7 +198,7 @@ See [USAGE.md](USAGE.md) for the full programmatic API reference with examples.
 - **Composite keys** -- handles composite primary keys and composite foreign keys
 - **Safe emails** -- all generated emails use RFC 2606 reserved domains (@example.com)
 - **Deterministic output** -- pass `--seed` to get identical data every time, for reproducible CI/CD
-- **Statistics profiles** -- `seedforge profile` captures a Postgres database's planner statistics; `--profile` generates data with the same row counts, value frequencies, ranges, NULL rates, text lengths, row order and foreign-key skew, without reading a single row
+- **Statistics profiles** -- `seedforge profile` captures a Postgres database's planner statistics; `--profile` generates data with the same row counts, value frequencies, ranges, NULL rates, text lengths, row order, foreign-key skew and JSON document structure, without copying any rows
 - **Partitioned tables** -- RANGE and LIST partition keys stay inside the partition bounds; partitions are filled through their parent
 
 ### Relationships
@@ -377,7 +377,8 @@ same number of posts. Query plans and migration timings on such data can be far
 off. A statistics profile fixes that without copying any data:
 
 ```bash
-# 1. Against the database to imitate (reads only pg_class / pg_stats; run ANALYZE first)
+# 1. Against the database to imitate (reads pg_class / pg_stats, plus a sample of
+#    json/jsonb documents; run ANALYZE first)
 seedforge profile --db $PROD_READONLY_URL --output profile.json --sanitize
 
 # 2. Against an empty copy of the schema
@@ -397,8 +398,23 @@ without statistics use the normal mappings.
 columns lose their histograms, and their most-common values are kept only for
 enum-like columns (50 distinct values or fewer). `pg_stats` otherwise holds
 real values, up to 100 common values and 101 histogram bounds per column.
-Not reproduced: correlations *between* columns (each column is drawn on its own)
-and the internal structure of JSON values.
+
+**JSON columns.** `pg_stats` keeps only whole json/jsonb values (none over
+1 kB), so data built from it alone repeats a hundred or so documents, and a GIN
+index on it builds several times faster than on the real column. `seedforge
+profile` therefore also samples documents (5000 per column by default, block
+sampling, read-only with a statement timeout) and records their structure: key
+paths and how often each is present, value types, array lengths, map-like
+objects, string lengths and formats (timestamps, URLs, UUIDs, hashes, emails),
+numeric ranges, and the estimated distinct values per path. Only that summary is
+written; with `--sanitize`, string values are kept only for enum-like paths.
+`--json-sample 0` skips sampling. On GitHub event payloads this took generated
+documents from 132 distinct to about the real count, and GIN build time from
+0.29x to 0.87x of the real column's (index size 0.45x: values still repeat
+across documents more than in reality).
+
+Not reproduced: correlations *between* columns or between JSON paths (each is
+drawn on its own, so e.g. payload shape does not follow an event type column).
 
 ## How It Works
 
